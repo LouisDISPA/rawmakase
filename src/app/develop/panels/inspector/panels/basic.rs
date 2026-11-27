@@ -546,33 +546,38 @@ fn hdr_options(
              the same way. Not saved with the edit.",
         );
         // They change the HDR master alone: while the window shows the SDR rendition,
-        // they would change nothing visible, so they wait greyed.
-        ui.add_enabled_ui(!view.sdr_preview, |ui| {
-            let photo = Some(metadata);
-            subheading(ui, "HDR Light");
-            for id in [
-                ParameterId::HdrStart,
-                ParameterId::HdrFill,
-                ParameterId::HdrIntensity,
-                ParameterId::HdrContrast,
-            ] {
-                setting_control(ui, step, r, id, 0., photo);
-            }
-            let limit = crate::model::hdr::DEFAULT_LIMIT;
-            setting_control(ui, step, r, ParameterId::HdrLimit, limit, photo);
-            subheading(ui, "HDR Color");
-            for id in [
-                ParameterId::HdrSaturation,
-                ParameterId::HdrTemperature,
-                ParameterId::HdrTint,
-            ] {
-                setting_control(ui, step, r, id, 0., photo);
-            }
-        })
-        .response
-        .on_disabled_hover_text(
-            "These change only the HDR master; turn off Preview for SDR display to see them.",
-        );
+        // they would change nothing visible, so they wait greyed. Their own ID scope
+        // keeps their sliders apart from White Balance's Temp and Tint and
+        // Presence's Saturation, whose labels they share.
+        ui.push_id("hdr-only-adjustments", |ui| {
+            ui.add_enabled_ui(!view.sdr_preview, |ui| {
+                let photo = Some(metadata);
+                subheading(ui, "HDR Light");
+                for id in [
+                    ParameterId::HdrStart,
+                    ParameterId::HdrFill,
+                    ParameterId::HdrIntensity,
+                    ParameterId::HdrContrast,
+                ] {
+                    setting_control(ui, step, r, id, 0., photo);
+                }
+                let limit = crate::model::hdr::DEFAULT_LIMIT;
+                setting_control(ui, step, r, ParameterId::HdrLimit, limit, photo);
+                subheading(ui, "HDR Color");
+                for id in [
+                    ParameterId::HdrSaturation,
+                    ParameterId::HdrTemperature,
+                    ParameterId::HdrTint,
+                ] {
+                    setting_control(ui, step, r, id, 0., photo);
+                }
+            })
+            .response
+            .on_disabled_hover_text(
+                "These change only the HDR master; turn off Preview for SDR display to see them.",
+            );
+        });
+        ui.add_space(space::S);
         let text = match crate::model::hdr::check_for(r, metadata) {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),
             Ok(()) => presentation_note(shown),
@@ -742,5 +747,75 @@ mod tests {
         let off = Presentation::Sdr(crate::app::develop::viewport::HDR_OFF);
         assert!(drawn(false, off.clone()).is_empty());
         assert_eq!(drawn(true, off).len(), 1, "beside an HDR edit");
+    }
+
+    /// The Basic panel of a raw's HDR edit with the master's own adjustments set; the
+    /// HDR section alone; and that section greyed under Preview for SDR display, for
+    /// `RAWMAKASE_UI_SHOTS` ([`crate::app::ui::shots`]).
+    #[test]
+    fn shots_of_the_hdr_only_adjustments() {
+        let mut recipe = Recipe::default();
+        recipe.hdr.enabled = true;
+        recipe.hdr.limit = 3.;
+        recipe.hdr.adjust = crate::model::hdr::HdrAdjust {
+            start: -0.5,
+            fill: 0.3,
+            intensity: 0.4,
+            contrast: 0.5,
+            saturation: 0.2,
+            temperature: 0.25,
+            tint: 0.,
+        };
+        for (name, height, whole, sdr_preview) in [
+            ("basic-panel-hdr", 1250., true, false),
+            ("basic-hdr-only-adjustments", 680., false, false),
+            ("basic-hdr-only-adjustments-sdr-preview", 680., false, true),
+        ] {
+            let mut r = recipe.clone();
+            let mut view = ViewState {
+                sdr_preview,
+                ..Default::default()
+            };
+            let mut step = StepName::default();
+            crate::app::ui::shots::shot(
+                name,
+                egui::vec2(320., height),
+                |_, _| {},
+                move |_, ctx| {
+                    let metadata = Metadata::default();
+                    let shown = if sdr_preview {
+                        Presentation::Sdr(crate::app::develop::viewport::SDR_PREVIEW)
+                    } else {
+                        Presentation::Hdr { stops: 3. }
+                    };
+                    let (groups, choices) = (Groups::default(), MenuChoices::default());
+                    let facts = View {
+                        metadata: Some(&metadata),
+                        profiles: &[],
+                        profile_errors: &[],
+                        profile_groups: &groups,
+                        menu_choices: &choices,
+                        adobe: &[],
+                        community_profiles: false,
+                        community_offer: None,
+                        pending_treatment: None,
+                        auto_ready: true,
+                        auto_in_effect: false,
+                        can_fit_camera_look: false,
+                        fit_camera_look_unavailable: None,
+                        hdr: &shown,
+                        hdr_second: None,
+                    };
+                    crate::app::ui::shots::panel(ctx, 300., |ui| {
+                        if whole {
+                            let palette = theme::palette(ui.ctx());
+                            let _ = show(ui, &mut step, &mut r, &mut view, &facts, &palette);
+                        } else {
+                            hdr_options(ui, &mut step, &mut r, &mut view, &metadata, &shown, None);
+                        }
+                    });
+                },
+            );
+        }
     }
 }
