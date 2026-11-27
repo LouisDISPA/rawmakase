@@ -213,13 +213,20 @@ fn master(
         super::render::crop(out, [x - left, y - top, w, h])
     };
     check_cancel(cancel)?;
+    // The master's own adjustments of light above white, then the limit: last, on
+    // each pixel, as the GPU's present pass applies them.
+    let adjust = r.hdr.adjust;
     Ok(crate::rendered::HdrImage {
         width: resized.width,
         height: resized.height,
         pixels: resized
             .pixels
             .into_iter()
-            .map(|p| p.map(|v| crate::model::hdr::roll_off(v, peak)))
+            .map(|p| {
+                adjust
+                    .apply(p, r.hdr.limit)
+                    .map(|v| crate::model::hdr::roll_off(v, peak))
+            })
             .collect(),
         peak,
     })
@@ -752,6 +759,91 @@ mod tests {
             assert!(centre(&less, i) < centre(&plain, i) * 0.95, "{i}");
         }
         assert!(centre(&less, 0) > centre(&plain, 0));
+        Ok(())
+    }
+
+    /// The master's own adjustments change its light above white and never the SDR
+    /// rendition, which renders the same pixels whatever they are. Each pixel of the
+    /// master is the unadjusted one through `HdrAdjust::apply`, then the limit; light a stop or more
+    /// below white keeps its tone and colour. Intensity −100 leaves no light above
+    /// white; Temp warms it.
+    #[test]
+    fn hdr_adjustments_change_the_master_and_never_the_sdr_rendition() -> anyhow::Result<()> {
+        use crate::model::hdr::HdrAdjust;
+        let im = patches(&[[0.05; 3], [0.1, 0.07, 0.04], [2.; 3], [6., 3., 1.]]);
+        let plain = hdr_recipe(&im);
+        let sdr = crate::develop::render(&im, &plain.checked()?, 0, Cancel::NEVER)?;
+        let master = render_hdr(&im, &plain.checked()?, None, 0, Cancel::NEVER)?;
+        assert!(centre(&master, 2) > 1.5, "the gray renders above white");
+        let pixel = |out: &crate::rendered::HdrImage, column: usize| {
+            out.pixels[4 * out.width as usize + column * 8 + 4]
+        };
+        let dark = |p: [f32; 3]| p[0].max(p[1]).max(p[2]) <= 0.5;
+        assert!(dark(pixel(&master, 0)), "{:?}", pixel(&master, 0));
+        for adjust in [
+            HdrAdjust {
+                intensity: -1.,
+                ..Default::default()
+            },
+            HdrAdjust {
+                intensity: 1.,
+                contrast: 0.5,
+                ..Default::default()
+            },
+            HdrAdjust {
+                temperature: 1.,
+                tint: -0.4,
+                saturation: 0.8,
+                ..Default::default()
+            },
+        ] {
+            let mut r = plain.clone();
+            r.hdr.adjust = adjust;
+            let adjusted_sdr = crate::develop::render(&im, &r.checked()?, 0, Cancel::NEVER)?;
+            assert_eq!(
+                adjusted_sdr.pixels, sdr.pixels,
+                "{adjust:?} changed the SDR rendition"
+            );
+            let out = render_hdr(&im, &r.checked()?, None, 0, Cancel::NEVER)?;
+            for column in 0..4 {
+                let (got, was) = (pixel(&out, column), pixel(&master, column));
+                // `was` lies well below the limit's knee, so it is the master before it.
+                let peak = r.hdr.peak();
+                let want = adjust
+                    .apply(was, r.hdr.limit)
+                    .map(|v| crate::model::hdr::roll_off(v, peak));
+                assert!(
+                    (0..3).all(|c| (got[c] - want[c]).abs() <= 1e-5 * want[c].max(1.)),
+                    "{adjust:?} {column}: {got:?} against {want:?}"
+                );
+                if dark(was) {
+                    let ratio = got[0] / was[0];
+                    assert!(
+                        ratio.log2().abs() < 0.005,
+                        "{adjust:?} {column}: {got:?} {was:?}"
+                    );
+                    assert!(
+                        (0..3).all(|c| (got[c] / was[c] - ratio).abs() < 1e-5),
+                        "{adjust:?} {column}: {got:?} {was:?}"
+                    );
+                }
+            }
+        }
+        let mut dim = plain.clone();
+        dim.hdr.adjust.intensity = -1.;
+        let out = render_hdr(&im, &dim.checked()?, None, 0, Cancel::NEVER)?;
+        assert!(
+            out.pixels.iter().flatten().all(|v| *v <= 1.),
+            "no light above white"
+        );
+        let mut warm = plain;
+        warm.hdr.adjust.temperature = 1.;
+        let out = render_hdr(&im, &warm.checked()?, None, 0, Cancel::NEVER)?;
+        let (got, was) = (pixel(&out, 2), pixel(&master, 2));
+        assert!(
+            got[0] / got[2] > 1.5 * was[0] / was[2],
+            "{got:?} against {was:?}"
+        );
         Ok(())
     }
 

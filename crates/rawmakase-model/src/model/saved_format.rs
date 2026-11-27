@@ -36,12 +36,20 @@ pub const HDR_SCHEMA: u32 = 14;
 /// as: releases before it read up to [`HDR_SCHEMA`] and refuse it rather than
 /// drop the spot, whose pixels they can't render, when saving.
 pub const GENERATED_SPOTS_SCHEMA: u32 = 15;
+/// The version a recipe with the HDR master's own adjustments
+/// ([`HdrAdjust`](super::hdr::HdrAdjust)) is written as, HDR on or off: releases
+/// before it read up to [`GENERATED_SPOTS_SCHEMA`], whose HDR settings refuse a
+/// field they don't know, and refuse it rather than drop them when saving. Every
+/// other recipe keeps its version.
+pub const HDR_ADJUST_SCHEMA: u32 = 16;
 /// The newest version this release reads.
-pub const NEWEST: u32 = GENERATED_SPOTS_SCHEMA;
+pub const NEWEST: u32 = HDR_ADJUST_SCHEMA;
 
 /// The version to save `recipe` as: the newest any of its settings needs.
 pub fn schema_for(recipe: &super::recipe::Recipe) -> u32 {
-    if recipe.uses_generated() {
+    if !recipe.hdr.adjust.is_default() {
+        HDR_ADJUST_SCHEMA
+    } else if recipe.uses_generated() {
         GENERATED_SPOTS_SCHEMA
     } else if recipe.uses_hdr() {
         HDR_SCHEMA
@@ -195,11 +203,11 @@ mod tests {
             assert!(v["recipe"].get("engine").is_none(), "{version}");
             assert_eq!(v["recipe"]["exposure"], 0.5);
         }
-        for version in [12, 13, 14, 15] {
+        for version in [12, 13, 14, 15, 16] {
             let mut v = serde_json::json!({"schema": version, "pipeline": version, "recipe": {}});
             assert!(super::migrate_recipe(&mut v).is_ok());
         }
-        let mut v = serde_json::json!({"schema": 16, "pipeline": 16, "recipe": {}});
+        let mut v = serde_json::json!({"schema": 17, "pipeline": 17, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
         let mut v = serde_json::json!({"schema": 5, "pipeline": 6, "recipe": {}});
         assert!(super::migrate_recipe(&mut v).is_err());
@@ -561,5 +569,31 @@ mod tests {
         assert_eq!(read.retouch, r.retouch);
         assert!(r.mask_asset_ids().any(|id| id.ends_with(&"b".repeat(64))));
         const { assert!(super::GENERATED_SPOTS_SCHEMA > super::HDR_SCHEMA) };
+    }
+
+    /// The HDR master's own adjustments need schema 16, HDR on or off: a release that
+    /// reads up to 15 would refuse the field inside its HDR settings, so it refuses
+    /// the recipe instead. This release reads them back as they were.
+    #[test]
+    fn hdr_adjustments_are_saved_as_their_own_schema() {
+        use super::super::recipe::Recipe;
+        let mut r = Recipe::default();
+        r.hdr.enabled = true;
+        assert_eq!(super::schema_for(&r), super::HDR_SCHEMA);
+        r.hdr.adjust.intensity = 0.5;
+        assert_eq!(super::schema_for(&r), super::HDR_ADJUST_SCHEMA);
+        r.hdr.enabled = false;
+        assert_eq!(super::schema_for(&r), super::HDR_ADJUST_SCHEMA);
+        let saved = serde_json::json!({
+            "schema": super::schema_for(&r),
+            "pipeline": super::schema_for(&r),
+            "recipe": serde_json::to_value(&r).unwrap(),
+        });
+        assert!(!super::reads(&saved, super::GENERATED_SPOTS_SCHEMA));
+        assert!(super::reads(&saved, super::NEWEST));
+        let read: Recipe = serde_json::from_value(saved["recipe"].clone()).unwrap();
+        assert_eq!(read.hdr, r.hdr);
+        assert!(read.unknown.is_empty());
+        const { assert!(super::HDR_ADJUST_SCHEMA > super::GENERATED_SPOTS_SCHEMA) };
     }
 }

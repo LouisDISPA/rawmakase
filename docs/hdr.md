@@ -351,6 +351,7 @@ HDR reference family):
 | Post-crop vignette | After sharpening, on linear values, unclipped ([Vignette and grain](#vignette-and-grain)): darkening a gain (of the scene through the profile's HDR curve for Highlight Priority); lightening a blend towards graphics white (Paint Overlay, Color Priority) or the scene towards 14.4 (Highlight Priority). |
 | Grain | After the vignette: SDR's grain added to sRGB-curve-encoded values extended above 1, its strength going on above white and fading out by 16 times white. |
 | Masks | Temp, Tint, Exposure, Shadows and Texture, through the same stages as their global sliders, weighted by the mask; Contrast below white only, Color fading out by white, and Sharpness and Noise on the encoded master ([Masks](#masks)). |
+| HDR adjustments | RAWmakase's own, after everything else and before the limit: Start, then Fill, Intensity, Contrast, Saturation, Temp and Tint of the light beyond it ([The master's own adjustments](#the-masters-own-adjustments)). Never in the SDR rendition. |
 | HDR limit | Each channel rolled off to 2^limit from 97% of it (`model::hdr::roll_off`), last. |
 | Sharpening, resizing | On sRGB-curve-encoded values of the master's primaries, unclipped, with ProPhoto luminance; the limit applies after them. |
 
@@ -571,6 +572,48 @@ global slider; past +100 the haze fraction continues along its last segment
 (`haze::omega_hdr`). Negative mask Dehaze is refused: at −30 the master is further from
 Camera Raw than the SDR rendition (0.198 against 0.184 stop on six photos). A masked
 master renders on the CPU.
+
+## The master's own adjustments
+
+An edit made for SDR first can shape its light above white without changing its SDR
+rendition: the Basic panel shows, under the HDR switch, **HDR Light** (Start, Fill,
+Intensity, Contrast and the HDR limit) and **HDR Color** (Saturation, Temp and Tint), greyed while
+Preview for SDR display is on. They are RAWmakase's own (`model::hdr::HdrAdjust`);
+Lightroom and Camera Raw have none, so they are not measured against Camera Raw.
+
+They apply to each pixel of the master last, before the limit
+(`HdrAdjust::apply`, ported to `present_hdr.wgsl` for the GPU preview):
+
+- **Start.** Where the others begin, from −2 to 0 stops from white (0 by default).
+  Below white, it hands part of the SDR range to the HDR: at −1 with Intensity +50,
+  0.8 of white rises to 1.02, white to 1.41 and twice white to 4, while light a stop
+  below the start keeps its tone.
+- **Fill.** More (or less) light between the start and the HDR limit, both kept
+  where they are: with `u` the place in that range in stops (0 at the start, 1 at
+  the limit), the stops gain `0.25 · fill · range · u²(1 − u)³ / 0.4²·0.6³`, flat at
+  both ends and largest at 0.4 of the way. More of the photo rises above white and
+  nothing passes the limit: at Start −1 and the default limit, Fill +100 takes 0.8
+  of white to 1.14 and white to 1.67, and leaves the limit's light as it was. It
+  follows Intensity and Contrast, monotonic at every setting.
+- **Light.** The brightest channel's stops beyond the start `s` become
+  `s + intensity · softplus(s)` (a knee 0.25 stop wide), then Contrast spreads them
+  around one stop beyond the start, `t + 0.5 · contrast · (t − 1) · smoothstep(0, 1, t)`,
+  monotonic at every setting. One gain for the three channels keeps the colour.
+  Intensity −100 leaves no light beyond the start, +100 doubles its stops.
+- **Colour.** Temp gains red and blue by up to ±0.5 stop, Tint green, then Saturation
+  scales the distance to the luminance; the luminance is restored after each, and
+  all three fade in over the first stop beyond the start by the brightest channel.
+
+Light a stop or more below the start keeps its tone within 0.005 stop, and light at
+or below the start its colour exactly. The SDR rendition is the edit with HDR off, from which
+`Recipe::resolved` drops them, so it renders the same pixels whatever they are
+(`hdr_adjustments_change_the_master_and_never_the_sdr_rendition`). HDR exports, gain
+maps, the histogram and Visualize HDR all read the adjusted master. The GPU export,
+whose finishing pass doesn't apply them, hands an edit with them to the CPU master.
+
+They are saved in the catalog, native presets and Copy/Sync's High Dynamic Range group,
+as schema 16 (`saved_format::HDR_ADJUST_SCHEMA`), which releases before them refuse
+rather than drop them. Like Levels, they are not written to XMP.
 
 ## What is refused
 

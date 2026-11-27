@@ -84,6 +84,11 @@ fn everything_changed() -> Recipe {
                 blend: -0.3,
                 ..Default::default()
             },
+            adjust: crate::model::hdr::HdrAdjust {
+                intensity: 0.4,
+                temperature: -0.2,
+                ..Default::default()
+            },
         },
         sharpening: 0.5,
         crop: [0.1, 0.1, 0.9, 0.9],

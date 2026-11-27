@@ -95,6 +95,18 @@ pub enum ParameterId {
     /// Color Grading.
     GradingBlending,
     GradingBalance,
+    /// The HDR master's own adjustments of light above white
+    /// ([`HdrAdjust`](crate::model::hdr::HdrAdjust)), which never change the SDR
+    /// rendition. The Start is in stops from graphics white.
+    HdrStart,
+    HdrFill,
+    HdrIntensity,
+    HdrContrast,
+    HdrSaturation,
+    HdrTemperature,
+    HdrTint,
+    /// The HDR limit, in stops above graphics white (`crs:HDRMaxValue`).
+    HdrLimit,
 }
 
 /// How one dial tick or `turn` step moves a setting.
@@ -196,7 +208,7 @@ const fn percent<Id: Copy>(id: Id, label: &'static str) -> Descriptor<Id> {
     }
 }
 
-const DESCRIPTORS: [Descriptor; 60] = [
+const DESCRIPTORS: [Descriptor; 68] = [
     Descriptor {
         id: ParameterId::Exposure,
         label: "Exposure",
@@ -381,6 +393,38 @@ const DESCRIPTORS: [Descriptor; 60] = [
     },
     amount(ParameterId::GradingBlending, "Blending"),
     percent(ParameterId::GradingBalance, "Balance"),
+    Descriptor {
+        id: ParameterId::HdrStart,
+        label: "Start",
+        interactive: crate::model::hdr::START_RANGE,
+        valid: crate::model::hdr::START_RANGE,
+        tick: Tick::Linear(0.1),
+        drag_step: None,
+        display: Display {
+            scale: 1.,
+            decimals: 1,
+            signed: true,
+        },
+    },
+    percent(ParameterId::HdrFill, "Fill"),
+    percent(ParameterId::HdrIntensity, "Intensity"),
+    percent(ParameterId::HdrContrast, "Contrast"),
+    percent(ParameterId::HdrSaturation, "Saturation"),
+    percent(ParameterId::HdrTemperature, "Temp"),
+    percent(ParameterId::HdrTint, "Tint"),
+    Descriptor {
+        id: ParameterId::HdrLimit,
+        label: "Limit",
+        interactive: crate::model::hdr::LIMIT_RANGE,
+        valid: crate::model::hdr::LIMIT_RANGE,
+        tick: Tick::Linear(0.1),
+        drag_step: None,
+        display: Display {
+            scale: 1.,
+            decimals: 1,
+            signed: false,
+        },
+    },
 ];
 
 impl ParameterId {
@@ -414,7 +458,7 @@ impl ParameterId {
         [Self::BluePrimaryHue, Self::BluePrimarySaturation],
     ];
     #[cfg(test)]
-    pub const ALL: [Self; 60] = [
+    pub const ALL: [Self; 68] = [
         Self::Exposure,
         Self::Contrast,
         Self::Highlights,
@@ -475,6 +519,14 @@ impl ParameterId {
         Self::Midtone,
         Self::GradingBlending,
         Self::GradingBalance,
+        Self::HdrStart,
+        Self::HdrFill,
+        Self::HdrIntensity,
+        Self::HdrContrast,
+        Self::HdrSaturation,
+        Self::HdrTemperature,
+        Self::HdrTint,
+        Self::HdrLimit,
     ];
     pub fn descriptor(self) -> &'static Descriptor {
         &DESCRIPTORS[self as usize]
@@ -542,6 +594,14 @@ impl ParameterId {
             Self::Midtone => &mut r.midtone,
             Self::GradingBlending => &mut r.effects.blending,
             Self::GradingBalance => &mut r.effects.balance,
+            Self::HdrStart => &mut r.hdr.adjust.start,
+            Self::HdrFill => &mut r.hdr.adjust.fill,
+            Self::HdrIntensity => &mut r.hdr.adjust.intensity,
+            Self::HdrContrast => &mut r.hdr.adjust.contrast,
+            Self::HdrSaturation => &mut r.hdr.adjust.saturation,
+            Self::HdrTemperature => &mut r.hdr.adjust.temperature,
+            Self::HdrTint => &mut r.hdr.adjust.tint,
+            Self::HdrLimit => &mut r.hdr.limit,
         }
     }
     /// `value` in the units the slider shows, rounded to thousandths.

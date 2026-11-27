@@ -2,7 +2,7 @@
 //! profile offer and Fit Camera Look), White Balance, Tone and Presence.
 use super::super::{
     SWITCH, SWITCH_TRACK_INSET, basic_control, eyedropper_icon, profile_menu, profile_offer,
-    stacked_control, subheading, switch_row,
+    setting_control, stacked_control, subheading, switch_row,
 };
 use super::Action;
 use crate::app::develop::panels::basic_keys;
@@ -132,9 +132,9 @@ pub(in crate::app::develop::panels::inspector) fn show(
         if offers_hdr {
             hdr_options(
                 ui,
+                step,
                 r,
-                &mut view.sdr_preview,
-                &mut view.visualize_hdr,
+                view,
                 hdr_photo.unwrap_or(&raw),
                 hdr,
                 hdr_second,
@@ -514,14 +514,16 @@ pub(in crate::app::develop::panels::inspector) fn show(
 /// rendition and why; an edit whose HDR master can't render yet says why
 /// (`model::hdr::check_for`). Beside the edit, what the other side shows too
 /// (`second`), so a comparison of brightness says when one side is SDR. With HDR
-/// on, Lightroom's Preview for SDR display (`sdr_preview`, a view choice, not
-/// saved) shows the SDR rendition instead, and Visualize HDR (`visualize_hdr`,
-/// likewise) colors the photo by its stops above white.
+/// on, Lightroom's Preview for SDR display (`view.sdr_preview`, a view choice, not
+/// saved) shows the SDR rendition instead, and Visualize HDR (`view.visualize_hdr`,
+/// likewise) colors the photo by its stops above white. Below them, the HDR limit
+/// and the master's own adjustments ([`HdrAdjust`](crate::model::hdr::HdrAdjust)),
+/// which never change the SDR rendition.
 fn hdr_options(
     ui: &mut egui::Ui,
+    step: &mut StepName,
     r: &mut Recipe,
-    sdr_preview: &mut bool,
-    visualize_hdr: &mut bool,
+    view: &mut ViewState,
     metadata: &crate::camera_data::Metadata,
     shown: &crate::app::develop::hdr_preview::Presentation,
     second: Option<&(&'static str, crate::app::develop::hdr_preview::Presentation)>,
@@ -530,18 +532,46 @@ fn hdr_options(
         ui.add_space(space::XS);
         switch_row(
             ui,
-            sdr_preview,
+            &mut view.sdr_preview,
             "Preview for SDR display",
             "Show the SDR rendition, as SDR displays, the Library and SDR exports \
              show it, on this display too. Not saved with the edit.",
         );
         switch_row(
             ui,
-            visualize_hdr,
+            &mut view.visualize_hdr,
             "Visualize HDR",
             "Color what lies above SDR white by its stops: cyan up to 1, blue up \
              to 2, purple up to 3, magenta beyond. The histogram marks its stops \
              the same way. Not saved with the edit.",
+        );
+        // They change the HDR master alone: while the window shows the SDR rendition,
+        // they would change nothing visible, so they wait greyed.
+        ui.add_enabled_ui(!view.sdr_preview, |ui| {
+            let photo = Some(metadata);
+            subheading(ui, "HDR Light");
+            for id in [
+                ParameterId::HdrStart,
+                ParameterId::HdrFill,
+                ParameterId::HdrIntensity,
+                ParameterId::HdrContrast,
+            ] {
+                setting_control(ui, step, r, id, 0., photo);
+            }
+            let limit = crate::model::hdr::DEFAULT_LIMIT;
+            setting_control(ui, step, r, ParameterId::HdrLimit, limit, photo);
+            subheading(ui, "HDR Color");
+            for id in [
+                ParameterId::HdrSaturation,
+                ParameterId::HdrTemperature,
+                ParameterId::HdrTint,
+            ] {
+                setting_control(ui, step, r, id, 0., photo);
+            }
+        })
+        .response
+        .on_disabled_hover_text(
+            "These change only the HDR master; turn off Preview for SDR display to see them.",
         );
         let text = match crate::model::hdr::check_for(r, metadata) {
             Err(e) => format!("Showing the SDR rendition. HDR export unavailable: {e}"),

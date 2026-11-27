@@ -701,7 +701,7 @@ impl ExportBackend {
         );
 
         let r = resolved.as_ref();
-        if !pixel_params::supported_hdr(r, &scene_img.metadata) {
+        if !exports_hdr_on_gpu(r, &scene_img.metadata) {
             let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
@@ -865,7 +865,7 @@ impl ExportBackend {
         let g_sdr = resolved_sdr.geometry;
         let hdr_denoise = r_hdr.denoise_with(ai.filter(|a| a.fits(image)));
         let sdr_denoise = r_sdr.denoise_with(ai.filter(|a| a.fits(image)));
-        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata)
+        let can_share = exports_hdr_on_gpu(r_hdr, &image.metadata)
             && unsupported_recipe_reason(r_sdr).is_none()
             && g_hdr == g_sdr
             && hdr_denoise == sdr_denoise
@@ -1005,6 +1005,15 @@ impl ExportBackend {
 }
 
 /// Checks whether a resolved recipe uses any feature not supported on the GPU export path.
+/// Whether the GPU export renders `r`'s HDR master: what the GPU's develop pass
+/// renders ([`pixel_params::supported_hdr`]), without the master's own adjustments
+/// ([`HdrAdjust`](crate::model::hdr::HdrAdjust)), which `export_finish.wgsl` doesn't
+/// apply. An edit with them exports through [`crate::develop::render_hdr`], which
+/// applies them before the limit, as the preview's `present_hdr.wgsl` does.
+fn exports_hdr_on_gpu(r: &Recipe, metadata: &crate::camera_data::Metadata) -> bool {
+    pixel_params::supported_hdr(r, metadata) && r.hdr.adjust.is_default()
+}
+
 fn unsupported_recipe_reason(r: &Recipe) -> Option<&'static str> {
     if !pixel_params::supported(r) {
         return Some("Recipe is not supported by GPU develop");

@@ -124,6 +124,18 @@ uniform! {
         pad2: u32,
         pad3: u32,
         pad4: u32,
+        /// The master's own adjustments (`model::hdr::HdrAdjust`), applied when
+        /// `adjust` is 1.
+        adjust: u32,
+        intensity: f32,
+        contrast: f32,
+        saturation: f32,
+        temperature: f32,
+        tint: f32,
+        /// Where they start, in stops from graphics white.
+        start: f32,
+        /// Fill, between the start and the limit (`peak`).
+        fill: f32,
     }
 }
 

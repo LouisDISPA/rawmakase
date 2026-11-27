@@ -943,13 +943,18 @@ impl Recipe {
     ///
     /// The SDR rendition's sliders stay with an HDR edit's, which its SDR rendition
     /// renders (`develop::sdr_rendition`); an edit with HDR off has none, as Camera Raw
-    /// keeps values set while HDR was off without applying them.
+    /// keeps values set while HDR was off without applying them. The HDR master's own
+    /// adjustments ([`HdrAdjust`](crate::model::hdr::HdrAdjust)) are dropped, so no
+    /// value of theirs reaches the SDR rendition or its caches.
     pub fn resolved(&self, m: &Metadata) -> std::borrow::Cow<'_, Self> {
         let mut r = self.resolved_hdr(m);
         if r.hdr.is_active() {
             r.to_mut().hdr.enabled = false;
         } else if r.hdr.sdr != crate::model::hdr::SdrRendition::default() {
             r.to_mut().hdr.sdr = Default::default();
+        }
+        if !r.hdr.adjust.is_default() {
+            r.to_mut().hdr.adjust = Default::default();
         }
         r
     }

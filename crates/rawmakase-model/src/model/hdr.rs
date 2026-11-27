@@ -44,7 +44,8 @@ pub fn limit_containing(peak: f32) -> f32 {
     limit
 }
 
-/// An edit's HDR settings: its mode, limit and SDR rendition.
+/// An edit's HDR settings: its mode, limit, SDR rendition and the HDR master's own
+/// adjustments.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HdrSettings {
@@ -54,6 +55,174 @@ pub struct HdrSettings {
     pub limit: f32,
     /// The SDR rendition's adjustments. They never change the HDR master.
     pub sdr: SdrRendition,
+    /// The HDR master's own adjustments. They never change the SDR rendition. Omitted
+    /// when at their defaults, so recipes without them save as before.
+    #[serde(skip_serializing_if = "HdrAdjust::is_default")]
+    pub adjust: HdrAdjust,
+}
+
+/// RAWmakase's own adjustments of the HDR master's brightest light, for an edit made
+/// for SDR first: where they start (at graphics white by default, or below it, to
+/// bring part of the SDR range above white), the Fill, Intensity and Contrast of the
+/// light beyond the start, and its Saturation, Temp and Tint (−1 to 1, 0 by default).
+/// Lightroom and Camera Raw have
+/// none; they are saved in the catalog and native presets
+/// ([`saved_format::HDR_ADJUST_SCHEMA`](super::saved_format::HDR_ADJUST_SCHEMA)), not
+/// in XMP, as Levels are.
+///
+/// They apply last, to each pixel of the master before the HDR limit
+/// ([`HdrAdjust::apply`]). The SDR rendition is the edit with HDR off
+/// ([`Recipe::resolved`](super::recipe::Recipe::resolved), which drops them), so
+/// no value of theirs changes it. In the master, light a stop or more below the start
+/// keeps its tone within 0.005 stop, and light at or below the start its colour
+/// exactly.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HdrAdjust {
+    /// Where the adjustments start, in stops from graphics white ([`START_RANGE`], 0
+    /// by default): at −1, light from half of white up is the HDR's to shape, so a
+    /// positive Intensity lifts part of the SDR range above white.
+    pub start: f32,
+    /// More (positive) or less of the light between the start and the HDR limit,
+    /// both kept where they are: a smooth lift of that range in stops, so more of the
+    /// photo reaches above white while nothing passes the limit.
+    pub fill: f32,
+    /// The stops beyond the start, scaled: −1 rolls them into a soft shoulder at the
+    /// start (no light beyond it), +1 doubles them.
+    pub intensity: f32,
+    /// The stops beyond the start spread away from one stop beyond it (positive: the
+    /// brightest light rises, light just beyond the start settles) or gathered toward
+    /// it.
+    pub contrast: f32,
+    /// The saturation of light beyond the start, at constant luminance.
+    pub saturation: f32,
+    /// Warmer (positive) or cooler light beyond the start, at constant luminance.
+    pub temperature: f32,
+    /// More magenta (positive) or green light beyond the start, at constant luminance.
+    pub tint: f32,
+}
+
+/// The Start's range, in stops from graphics white: from a quarter of white to white.
+pub const START_RANGE: std::ops::RangeInclusive<f32> = -2.0..=0.0;
+
+/// How softly Intensity begins at the start, in stops: a gradient through the start
+/// keeps a smooth slope, and light a stop below it moves by under 0.005 stop.
+pub const INTENSITY_KNEE: f32 = 0.25;
+/// The stop beyond the start Contrast turns around.
+pub const CONTRAST_PIVOT: f32 = 1.;
+/// Contrast at ±1 moves stops beyond the pivot by half their distance to it. Up to
+/// 0.5 the change stays monotonic, so no two levels of light swap.
+pub const CONTRAST_STRENGTH: f32 = 0.5;
+/// Fill at ±1 lifts the light between the start and the limit by up to a quarter of
+/// that range, in stops. Up to that strength the lift stays monotonic.
+pub const FILL_STRENGTH: f32 = 0.25;
+/// Where in the range from the start (0) to the limit (1) Fill moves light most: its
+/// lift is `u²(1 − u)³`, flat at both ends, scaled to 1 here.
+const FILL_PEAK: f32 = 0.4;
+/// Colour changes fade in over this many stops beyond the start, by the brightest
+/// channel, so light at and below the start keeps its colour.
+pub const COLOR_FADE: f32 = 1.;
+/// Temp and Tint at ±1 move each channel they change by this many stops, before the
+/// luminance is restored.
+pub const COLOR_STOPS: f32 = 0.5;
+
+impl HdrAdjust {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+    /// The −1 to 1 sliders, light first: Fill, Intensity, Contrast, Saturation, Temp,
+    /// Tint. The Start, in stops, is apart.
+    pub fn values_mut(&mut self) -> [&mut f32; 6] {
+        [
+            &mut self.fill,
+            &mut self.intensity,
+            &mut self.contrast,
+            &mut self.saturation,
+            &mut self.temperature,
+            &mut self.tint,
+        ]
+    }
+    /// [`Self::values_mut`], read.
+    pub fn values(&self) -> [f32; 6] {
+        let mut copy = *self;
+        copy.values_mut().map(|v| *v)
+    }
+    /// A pixel of the HDR master (linear ProPhoto, 1 = graphics white) adjusted, before
+    /// the HDR limit. Light: its brightest channel's stops beyond the start `s`
+    /// (`log2(max) − start`) become `s + intensity · knee(s)`, `knee` a softplus of
+    /// width [`INTENSITY_KNEE`], then spread by Contrast around [`CONTRAST_PIVOT`], then
+    /// lifted by Fill between the start and `limit` (stops above white, the HDR
+    /// limit), which stay put, as one gain of the three channels, so its colour is
+    /// kept. Colour: Temp and Tint
+    /// gains of red and blue, and of green, then Saturation around the luminance, each
+    /// weighted by how far the brightest channel is beyond the start (none at it, all
+    /// from [`COLOR_FADE`]), the luminance kept. At the defaults the pixel is returned
+    /// as it is.
+    pub fn apply(&self, p: [f32; 3], limit: f32) -> [f32; 3] {
+        let m = p[0].max(p[1]).max(p[2]);
+        if self.is_default() || !m.is_finite() || m <= 0. {
+            return p;
+        }
+        let s = m.log2() - self.start;
+        // The softplus split as `max(s, 0) + knee · ln(1 + e^(−|s| / knee))`, the first
+        // part added first, so Intensity −1 cancels the stops beyond the start exactly.
+        let knee = INTENSITY_KNEE * (-(s / INTENSITY_KNEE).abs()).exp().ln_1p();
+        let mut t = s + self.intensity * s.max(0.) + self.intensity * knee;
+        if t > 0. {
+            t += CONTRAST_STRENGTH
+                * self.contrast
+                * (t - CONTRAST_PIVOT)
+                * smoothstep(0., CONTRAST_PIVOT, t);
+        }
+        if self.fill != 0. {
+            // The limit in stops beyond the start; light at or past it is left alone.
+            let top = limit - self.start;
+            let u = t / top;
+            if u > 0. && u < 1. {
+                t += top * FILL_STRENGTH * self.fill * fill_lift(u);
+            }
+        }
+        let gain = (t - s).exp2();
+        let mut q = p.map(|v| v * gain);
+        let w = smoothstep(0., COLOR_FADE, t);
+        if w == 0. {
+            return q;
+        }
+        let luminance = |c: [f32; 3]| crate::color::OutputSpace::ProPhoto.luminance(c);
+        let y = luminance(q);
+        if self.temperature != 0. || self.tint != 0. {
+            let warm = COLOR_STOPS * self.temperature * w;
+            let magenta = COLOR_STOPS * self.tint * w;
+            let tinted = [
+                q[0] * warm.exp2(),
+                q[1] * (-magenta).exp2(),
+                q[2] * (-warm).exp2(),
+            ];
+            let yt = luminance(tinted);
+            if yt > 0. {
+                q = tinted.map(|v| v * y / yt);
+            }
+        }
+        if self.saturation != 0. {
+            let k = 1. + self.saturation * w;
+            q = q.map(|v| (y + (v - y) * k).max(0.));
+        }
+        q
+    }
+}
+
+/// Fill's lift at `u` (0 at the start, 1 at the limit): `u²(1 − u)³`, 1 at
+/// [`FILL_PEAK`], with no slope at either end, so the change joins the light below
+/// the start and above the limit smoothly.
+fn fill_lift(u: f32) -> f32 {
+    let shape = |u: f32| u * u * (1. - u).powi(3);
+    shape(u) / shape(FILL_PEAK)
+}
+
+/// 0 at `low`, 1 at `high`, Hermite between (WGSL's `smoothstep`).
+fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 /// The SDR rendition's sliders, as Camera Raw's `crs:SDR*` values divided by 100
@@ -76,6 +245,7 @@ impl Default for HdrSettings {
             enabled: false,
             limit: DEFAULT_LIMIT,
             sdr: SdrRendition::default(),
+            adjust: HdrAdjust::default(),
         }
     }
 }
@@ -150,6 +320,17 @@ impl HdrSettings {
                 .iter()
                 .all(|v| v.is_finite() && (-1. ..=1.).contains(v)),
             "Invalid SDR rendition adjustment"
+        );
+        ensure!(
+            self.adjust
+                .values()
+                .iter()
+                .all(|v| v.is_finite() && (-1. ..=1.).contains(v)),
+            "Invalid HDR adjustment"
+        );
+        ensure!(
+            self.adjust.start.is_finite() && START_RANGE.contains(&self.adjust.start),
+            "HDR start out of bounds"
         );
         Ok(())
     }
@@ -1074,6 +1255,231 @@ mod tests {
             let mut hdr = HdrSettings::default();
             hdr.sdr.blend = value;
             assert!(hdr.validate().is_err(), "{value}");
+        }
+    }
+
+    fn luminance(p: [f32; 3]) -> f32 {
+        crate::color::OutputSpace::ProPhoto.luminance(p)
+    }
+
+    /// At their defaults the HDR adjustments return the pixel as it is. Light a stop or
+    /// more below white keeps its tone within 0.005 stop and its colour exactly,
+    /// whatever they are set to.
+    #[test]
+    fn hdr_adjustments_leave_light_below_white_as_it_is() {
+        let p = [3., 1.5, 0.4];
+        assert_eq!(HdrAdjust::default().apply(p, 8.), p);
+        let all = HdrAdjust {
+            intensity: -1.,
+            contrast: 1.,
+            saturation: 1.,
+            temperature: -1.,
+            tint: 1.,
+            ..Default::default()
+        };
+        for a in [
+            all,
+            HdrAdjust {
+                intensity: 1.,
+                ..all
+            },
+        ] {
+            for p in [[0.5, 0.3, 0.1], [0.2, 0.2, 0.2], [0.05, 0.02, 0.4]] {
+                let q = a.apply(p, 8.);
+                let ratio = q[0] / p[0];
+                assert!(ratio.log2().abs() < 0.005, "{p:?} → {q:?}");
+                assert!(
+                    (0..3).all(|c| (q[c] / p[c] - ratio).abs() < 1e-6),
+                    "{p:?} → {q:?}"
+                );
+            }
+            assert_eq!(a.apply([0.; 3], 8.), [0.; 3]);
+        }
+    }
+
+    /// Intensity scales the stops above white of the brightest channel: −1 leaves no
+    /// light above white, +1 doubles the stops, and both keep the colour's ratios.
+    #[test]
+    fn intensity_scales_the_stops_above_white() {
+        let less = HdrAdjust {
+            intensity: -1.,
+            ..Default::default()
+        };
+        let more = HdrAdjust {
+            intensity: 1.,
+            ..Default::default()
+        };
+        for stops in [0.5f32, 1., 2., 3., 5.] {
+            let v = stops.exp2();
+            let p = [v, 0.5 * v, 0.25 * v];
+            let q = less.apply(p, 8.);
+            assert!(q[0] <= 1., "{stops}: {q:?}");
+            assert!((q[1] / q[0] - 0.5).abs() < 1e-6, "{stops}: {q:?}");
+            let q = more.apply(p, 8.);
+            assert!((q[0].log2() - 2. * stops).abs() < 0.05, "{stops}: {q:?}");
+            assert!((q[2] / q[0] - 0.25).abs() < 1e-6, "{stops}: {q:?}");
+        }
+    }
+
+    /// Intensity and Contrast keep the order of light: a brighter pixel never renders
+    /// darker than a dimmer one. Contrast leaves white and its pivot where they are,
+    /// lifts the light beyond the pivot and settles the light below it.
+    #[test]
+    fn light_adjustments_keep_the_order_of_light() {
+        for (intensity, fill) in [(-1., 0.), (-0.5, 1.), (0., -1.), (0.5, -1.), (1., 1.)] {
+            for contrast in [-1., 0., 1.] {
+                let a = HdrAdjust {
+                    start: -1.,
+                    intensity,
+                    contrast,
+                    fill,
+                    ..Default::default()
+                };
+                let mut last = 0.;
+                for i in 0..1200 {
+                    let v = (-4. + i as f32 * 0.01).exp2();
+                    let out = a.apply([v; 3], 8.)[0];
+                    // Within float precision: the gain is a power of two of a difference.
+                    assert!(
+                        out >= last * (1. - 1e-6),
+                        "{intensity} {contrast} at {v}: {out} < {last}"
+                    );
+                    last = out;
+                }
+            }
+        }
+        let c = HdrAdjust {
+            contrast: 1.,
+            ..Default::default()
+        };
+        assert_eq!(c.apply([1.; 3], 8.), [1.; 3]);
+        assert_eq!(
+            c.apply([CONTRAST_PIVOT.exp2(); 3], 8.),
+            [CONTRAST_PIVOT.exp2(); 3]
+        );
+        assert!(
+            (c.apply([8.; 3], 8.)[0] - 16.).abs() < 1e-3,
+            "three stops spread to four"
+        );
+        assert!(c.apply([1.4; 3], 8.)[0] < 1.4);
+    }
+
+    /// Temp, Tint and Saturation change only the colour of light above white, keeping
+    /// its luminance: nothing at white, in full from a stop above it.
+    #[test]
+    fn colour_adjustments_keep_luminance_and_start_at_white() {
+        let warm = HdrAdjust {
+            temperature: 1.,
+            ..Default::default()
+        };
+        assert_eq!(warm.apply([1.; 3], 8.), [1.; 3]);
+        let gray = [4.; 3];
+        let q = warm.apply(gray, 8.);
+        assert!(q[0] > q[1] && q[1] > q[2], "{q:?}");
+        assert!((luminance(q) / luminance(gray) - 1.).abs() < 1e-5, "{q:?}");
+        let magenta = HdrAdjust {
+            tint: 1.,
+            ..Default::default()
+        };
+        let q = magenta.apply(gray, 8.);
+        assert!(q[1] < q[0] && (q[0] - q[2]).abs() < 1e-5 * q[0], "{q:?}");
+        assert!((luminance(q) / luminance(gray) - 1.).abs() < 1e-5, "{q:?}");
+        let orange = [8., 4., 1.];
+        let y = luminance(orange);
+        let q = HdrAdjust {
+            saturation: -1.,
+            ..Default::default()
+        }
+        .apply(orange, 8.);
+        assert!(q.iter().all(|v| (v - y).abs() < 1e-4 * y), "{q:?}");
+        let q = HdrAdjust {
+            saturation: 0.5,
+            ..Default::default()
+        }
+        .apply(orange, 8.);
+        assert!(q[0] - q[1] > orange[0] - orange[1], "{q:?}");
+        assert!((luminance(q) / y - 1.).abs() < 1e-4, "{q:?}");
+    }
+
+    /// A Start below white brings part of the SDR range above white: at −1 stop with
+    /// Intensity +50, 0.8 of white rises past it while light a stop below the start
+    /// keeps its tone. At the default Start, the same light stays below white.
+    #[test]
+    fn a_start_below_white_brings_sdr_light_above_it() {
+        let at_white = HdrAdjust {
+            intensity: 0.5,
+            ..Default::default()
+        };
+        let below = HdrAdjust {
+            start: -1.,
+            ..at_white
+        };
+        assert!(at_white.apply([0.8; 3], 8.)[0] < 0.85);
+        let lifted = below.apply([0.8; 3], 8.)[0];
+        assert!(lifted > 1. && lifted < 1.05, "{lifted}");
+        assert!((below.apply([1.; 3], 8.)[0] - 1.414).abs() < 0.01);
+        assert!((below.apply([2.; 3], 8.)[0] - 4.).abs() < 0.01);
+        let dark = below.apply([0.25; 3], 8.)[0];
+        assert!((dark / 0.25).log2().abs() < 0.005, "{dark}");
+        // A Start alone changes nothing.
+        let start_only = HdrAdjust {
+            start: -1.5,
+            ..Default::default()
+        };
+        assert_eq!(start_only.apply([3., 1., 0.2], 8.), [3., 1., 0.2]);
+    }
+
+    /// Fill lifts the light between the start and the HDR limit and keeps both: at
+    /// −1 stop and the default limit, white rises to about 1.67 and 0.8 of white to
+    /// about 1.14, while the limit stays where it is and nothing passes it.
+    #[test]
+    fn fill_adds_light_above_white_without_passing_the_limit() {
+        let fill = HdrAdjust {
+            start: -1.,
+            fill: 1.,
+            ..Default::default()
+        };
+        let limit = DEFAULT_LIMIT;
+        let at = |v: f32| fill.apply([v; 3], limit)[0];
+        assert!((at(1.) - 1.67).abs() < 0.01, "{}", at(1.));
+        assert!((at(0.8) - 1.14).abs() < 0.01, "{}", at(0.8));
+        let peak = limit.exp2();
+        assert!((at(peak) / peak - 1.).abs() < 1e-5, "{}", at(peak));
+        assert_eq!(at(2. * peak), 2. * peak);
+        let dark = at(0.25);
+        assert!((dark / 0.25).log2().abs() < 1e-3, "{dark}");
+        for i in 0..400 {
+            let v = (-3. + i as f32 * 0.01).exp2();
+            assert!(at(v) <= peak * (1. + 1e-5), "{v}: {}", at(v));
+            assert!(at(v) >= v * (1. - 1e-6), "{v}: {}", at(v));
+        }
+        let less = HdrAdjust { fill: -1., ..fill };
+        assert!(less.apply([1.; 3], limit)[0] < 1.);
+    }
+
+    /// The HDR adjustments are saved only when set, and each is −1 to 1.
+    #[test]
+    fn hdr_adjustments_are_saved_when_set_and_validated() {
+        let mut hdr = HdrSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        let saved = serde_json::to_value(hdr).unwrap();
+        assert!(saved.get("adjust").is_none(), "{saved}");
+        hdr.adjust.intensity = 0.4;
+        hdr.adjust.tint = -0.2;
+        let saved = serde_json::to_value(hdr).unwrap();
+        assert_eq!(serde_json::from_value::<HdrSettings>(saved).unwrap(), hdr);
+        assert!(hdr.validate().is_ok());
+        for value in [1.01, -1.5, f32::NAN] {
+            let mut bad = hdr;
+            bad.adjust.saturation = value;
+            assert!(bad.validate().is_err(), "{value}");
+        }
+        for (start, valid) in [(-2., true), (0., true), (-2.01, false), (0.01, false)] {
+            let mut h = hdr;
+            h.adjust.start = start;
+            assert_eq!(h.validate().is_ok(), valid, "{start}");
         }
     }
 }

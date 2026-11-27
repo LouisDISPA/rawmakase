@@ -2856,6 +2856,29 @@ fn presented_hdr_previews_match_the_cpu_master() -> Result<()> {
     denoised.ai_denoise.amount = 0.6;
     denoised.sharpening = 0.6;
     recipes.push(denoised);
+    // The master's own adjustments of light above white, of light and colour, then
+    // the other way and sharpened.
+    let mut adjusted = recipes[1].clone();
+    adjusted.hdr.adjust = crate::model::hdr::HdrAdjust {
+        start: -1.,
+        fill: 0.8,
+        intensity: 0.6,
+        contrast: -0.8,
+        saturation: 0.7,
+        temperature: 0.9,
+        tint: -0.5,
+    };
+    recipes.push(adjusted.clone());
+    adjusted.hdr.adjust = crate::model::hdr::HdrAdjust {
+        intensity: -0.7,
+        contrast: 1.,
+        saturation: -1.,
+        temperature: -1.,
+        tint: 1.,
+        ..Default::default()
+    };
+    adjusted.sharpening = 0.6;
+    recipes.push(adjusted);
     let source = crate::camera_data::CameraImage {
         pixels: (image.pixels.iter().enumerate())
             .map(|(k, p)| p.map(|v| v * (0.8 + (k % 7) as f32 * 0.05)))

@@ -557,6 +557,14 @@ impl Processor {
             m20: m[2][0],
             m21: m[2][1],
             m22: m[2][2],
+            adjust: u32::from(!recipe.hdr.adjust.is_default()),
+            intensity: recipe.hdr.adjust.intensity,
+            contrast: recipe.hdr.adjust.contrast,
+            saturation: recipe.hdr.adjust.saturation,
+            temperature: recipe.hdr.adjust.temperature,
+            tint: recipe.hdr.adjust.tint,
+            start: recipe.hdr.adjust.start,
+            fill: recipe.hdr.adjust.fill,
             ..Default::default()
         };
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

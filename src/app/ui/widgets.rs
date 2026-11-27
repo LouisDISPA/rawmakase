@@ -1474,12 +1474,13 @@ pub(in crate::app) fn keyed_setting_slider(
     selected: bool,
 ) -> SliderEvent {
     let gradient = match id {
-        ParameterId::Temperature | ParameterId::IncrementalTemperature => {
-            Some(TEMPERATURE_GRADIENT)
-        }
-        ParameterId::Tint | ParameterId::IncrementalTint | ParameterId::ShadowTint => {
-            Some(TINT_GRADIENT)
-        }
+        ParameterId::Temperature
+        | ParameterId::IncrementalTemperature
+        | ParameterId::HdrTemperature => Some(TEMPERATURE_GRADIENT),
+        ParameterId::Tint
+        | ParameterId::IncrementalTint
+        | ParameterId::ShadowTint
+        | ParameterId::HdrTint => Some(TINT_GRADIENT),
         _ => None,
     };
     descriptor_slider(
