@@ -832,9 +832,11 @@ mod tests {
         let mut dim = plain.clone();
         dim.hdr.adjust.intensity = -1.;
         let out = render_hdr(&im, &dim.checked()?, None, 0, Cancel::NEVER)?;
+        // Within float precision: the gain is a power of two of a difference of logs.
         assert!(
-            out.pixels.iter().flatten().all(|v| *v <= 1.),
-            "no light above white"
+            out.pixels.iter().flatten().all(|v| *v <= 1. + 1e-6),
+            "no light above white: {:?}",
+            out.pixels.iter().flatten().fold(0f32, |a, v| a.max(*v))
         );
         let mut warm = plain;
         warm.hdr.adjust.temperature = 1.;

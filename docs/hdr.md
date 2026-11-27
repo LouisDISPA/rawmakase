@@ -582,7 +582,8 @@ Preview for SDR display is on. They are RAWmakase's own (`model::hdr::HdrAdjust`
 Lightroom and Camera Raw have none, so they are not measured against Camera Raw.
 
 They apply to each pixel of the master last, before the limit
-(`HdrAdjust::apply`, ported to `present_hdr.wgsl` for the GPU preview):
+(`HdrAdjust::apply`, ported to `hdr_adjust.wgsl`, which the GPU preview's
+`present_hdr.wgsl` and the GPU export's `export_finish.wgsl` both call):
 
 - **Start.** Where the others begin, from −2 to 0 stops from white (0 by default).
   Below white, it hands part of the SDR range to the HDR: at −1 with Intensity +50,
@@ -608,8 +609,7 @@ Light a stop or more below the start keeps its tone within 0.005 stop, and light
 or below the start its colour exactly. The SDR rendition is the edit with HDR off, from which
 `Recipe::resolved` drops them, so it renders the same pixels whatever they are
 (`hdr_adjustments_change_the_master_and_never_the_sdr_rendition`). HDR exports, gain
-maps, the histogram and Visualize HDR all read the adjusted master. The GPU export,
-whose finishing pass doesn't apply them, hands an edit with them to the CPU master.
+maps, the histogram and Visualize HDR all read the adjusted master.
 
 They are saved in the catalog, native presets and Copy/Sync's High Dynamic Range group,
 as schema 16 (`saved_format::HDR_ADJUST_SCHEMA`), which releases before them refuse

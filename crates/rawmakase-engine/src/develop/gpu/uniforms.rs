@@ -184,6 +184,16 @@ uniform! {
         hdr_peak: f32,
         /// Non-zero when `hdr_finish_master` decodes sRGB-curve values back to linear.
         hdr_decode: u32,
+        /// The HDR master's own adjustments (`model::hdr::HdrAdjust`), applied when
+        /// `hdr_adjust` is 1; unused for SDR.
+        hdr_adjust: u32,
+        hdr_start: f32,
+        hdr_fill: f32,
+        hdr_intensity: f32,
+        hdr_contrast: f32,
+        hdr_saturation: f32,
+        hdr_temperature: f32,
+        hdr_tint: f32,
         pad2: u32,
     }
 }
@@ -263,7 +273,7 @@ mod tests {
 
     #[test]
     fn hdr_present_params_match_the_shader() {
-        let (members, size) = shader_params(include_str!("present_hdr.wgsl"));
+        let (members, size) = shader_params(super::super::present::PRESENT_HDR_WGSL);
         assert_eq!(members, rust_fields(HdrPresentParams::FIELDS));
         assert_eq!(size, std::mem::size_of::<HdrPresentParams>());
     }
@@ -277,8 +287,7 @@ mod tests {
 
     #[test]
     fn export_finish_params_match_the_shader() {
-        let source = crate::develop::effects::PostCropVignette::wgsl_tone()
-            + include_str!("export_finish.wgsl");
+        let source = super::super::export::export_finish_wgsl();
         let (members, size) = shader_params(&source);
         assert_eq!(members, rust_fields(ExportFinishParams::FIELDS));
         assert_eq!(size, std::mem::size_of::<ExportFinishParams>());

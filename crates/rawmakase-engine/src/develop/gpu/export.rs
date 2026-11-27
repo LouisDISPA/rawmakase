@@ -701,7 +701,7 @@ impl ExportBackend {
         );
 
         let r = resolved.as_ref();
-        if !exports_hdr_on_gpu(r, &scene_img.metadata) {
+        if !pixel_params::supported_hdr(r, &scene_img.metadata) {
             let out = crate::develop::render_hdr(image, recipe, ai, max_edge, cancel)?;
             let mut meta = self.lock_meta();
             meta.cpu_renders += 1;
@@ -865,7 +865,7 @@ impl ExportBackend {
         let g_sdr = resolved_sdr.geometry;
         let hdr_denoise = r_hdr.denoise_with(ai.filter(|a| a.fits(image)));
         let sdr_denoise = r_sdr.denoise_with(ai.filter(|a| a.fits(image)));
-        let can_share = exports_hdr_on_gpu(r_hdr, &image.metadata)
+        let can_share = pixel_params::supported_hdr(r_hdr, &image.metadata)
             && unsupported_recipe_reason(r_sdr).is_none()
             && g_hdr == g_sdr
             && hdr_denoise == sdr_denoise
@@ -1005,15 +1005,6 @@ impl ExportBackend {
 }
 
 /// Checks whether a resolved recipe uses any feature not supported on the GPU export path.
-/// Whether the GPU export renders `r`'s HDR master: what the GPU's develop pass
-/// renders ([`pixel_params::supported_hdr`]), without the master's own adjustments
-/// ([`HdrAdjust`](crate::model::hdr::HdrAdjust)), which `export_finish.wgsl` doesn't
-/// apply. An edit with them exports through [`crate::develop::render_hdr`], which
-/// applies them before the limit, as the preview's `present_hdr.wgsl` does.
-fn exports_hdr_on_gpu(r: &Recipe, metadata: &crate::camera_data::Metadata) -> bool {
-    pixel_params::supported_hdr(r, metadata) && r.hdr.adjust.is_default()
-}
-
 fn unsupported_recipe_reason(r: &Recipe) -> Option<&'static str> {
     if !pixel_params::supported(r) {
         return Some("Recipe is not supported by GPU develop");
@@ -1070,6 +1061,8 @@ enum ExportTarget {
     },
     Hdr {
         peak: f32,
+        /// The master's own adjustments, applied before the limit.
+        adjust: crate::model::hdr::HdrAdjust,
     },
 }
 
@@ -1902,7 +1895,10 @@ impl GpuExportContext {
         let source_img = job.ai_base;
         let use_full_photo = fits_full_photo(source_img, effective_max_binding, max_wg);
 
-        let target = ExportTarget::Hdr { peak: job.peak };
+        let target = ExportTarget::Hdr {
+            peak: job.peak,
+            adjust: job.recipe.hdr.adjust,
+        };
         let plan = build_pass_plan(
             source_img,
             job.base,
@@ -1972,7 +1968,10 @@ impl GpuExportContext {
             hdr.scale,
             hdr.out_w,
             hdr.out_h,
-            ExportTarget::Hdr { peak: hdr.peak },
+            ExportTarget::Hdr {
+                peak: hdr.peak,
+                adjust: hdr.recipe.hdr.adjust,
+            },
             !use_full_photo,
             band_cap,
             effective_max_binding,
@@ -2984,15 +2983,20 @@ fn run_banded_pass(
         ExportFormat::Rgb16 => ExportPixels::Rgb16(vec![0u16; total_out_pixels * 3]),
     };
 
-    let (finish_output_space, develop_space, hdr_peak, hdr_encode) = match plan.target {
-        ExportTarget::Sdr { space, .. } => {
-            (Variant::output_space_code(space), space, 0.0f32, false)
-        }
-        ExportTarget::Hdr { peak } => (
+    let (finish_output_space, develop_space, hdr_peak, hdr_encode, hdr_adjust) = match plan.target {
+        ExportTarget::Sdr { space, .. } => (
+            Variant::output_space_code(space),
+            space,
+            0.0f32,
+            false,
+            crate::model::hdr::HdrAdjust::default(),
+        ),
+        ExportTarget::Hdr { peak, adjust } => (
             Variant::output_space_code(OutputSpace::ProPhoto),
             OutputSpace::Srgb,
             peak,
             plan.sharpen || resize,
+            adjust,
         ),
     };
 
@@ -3182,6 +3186,14 @@ fn run_banded_pass(
             vignette_feather: plan.vignette.map_or(1., |v| v.feather),
             hdr_peak,
             hdr_decode: u32::from(hdr_encode),
+            hdr_adjust: u32::from(!hdr_adjust.is_default()),
+            hdr_start: hdr_adjust.start,
+            hdr_fill: hdr_adjust.fill,
+            hdr_intensity: hdr_adjust.intensity,
+            hdr_contrast: hdr_adjust.contrast,
+            hdr_saturation: hdr_adjust.saturation,
+            hdr_temperature: hdr_adjust.temperature,
+            hdr_tint: hdr_adjust.tint,
             pad2: 0,
         };
         let finish_uniform_buf = ctx
@@ -3472,7 +3484,7 @@ fn run_banded_pass(
             host_pixels,
             space,
         ))),
-        ExportTarget::Hdr { peak } => {
+        ExportTarget::Hdr { peak, .. } => {
             let ExportPixels::F32(pixels) = host_pixels else {
                 unreachable!("HDR output uses F32 pixels");
             };
@@ -3484,6 +3496,14 @@ fn run_banded_pass(
             }))
         }
     }
+}
+
+/// `export_finish.wgsl` with what it calls: the post-crop vignette's tone and the HDR
+/// master's own adjustments (`hdr_adjust.wgsl`).
+pub(super) fn export_finish_wgsl() -> String {
+    PostCropVignette::wgsl_tone()
+        + include_str!("hdr_adjust.wgsl")
+        + include_str!("export_finish.wgsl")
 }
 
 fn create_export_finish_pipelines(
@@ -3519,7 +3539,7 @@ fn create_export_finish_pipelines(
             storage(5, false),
         ],
     });
-    let source = PostCropVignette::wgsl_tone() + include_str!("export_finish.wgsl");
+    let source = export_finish_wgsl();
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("export_finish.wgsl"),
         source: wgpu::ShaderSource::Wgsl(source.into()),

@@ -18,6 +18,13 @@ use std::{
 };
 use wgpu::util::DeviceExt;
 
+/// `present_hdr.wgsl` with the HDR master's own adjustments (`hdr_adjust.wgsl`),
+/// which it calls before the limit.
+pub(super) const PRESENT_HDR_WGSL: &str = concat!(
+    include_str!("hdr_adjust.wgsl"),
+    include_str!("present_hdr.wgsl")
+);
+
 /// The histogram buffer: 256 bins per channel, then `Clipped`'s highlight and
 /// shadow counts per channel.
 const HISTOGRAM_WORDS: u64 = 768 + 6;
@@ -320,7 +327,7 @@ impl Presenter {
                 });
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("present_hdr.wgsl"),
-                    source: wgpu::ShaderSource::Wgsl(include_str!("present_hdr.wgsl").into()),
+                    source: wgpu::ShaderSource::Wgsl(PRESENT_HDR_WGSL.into()),
                 });
                 let pipeline_layout =
                     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

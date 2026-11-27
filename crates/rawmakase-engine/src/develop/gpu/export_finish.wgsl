@@ -31,7 +31,12 @@ struct Params {
     grain: f32, grain_cell: f32, grain_coarse: f32, grain_fine: f32,
     grain_seed: u32, vignette: f32, vignette_style: u32, vignette_highlights: f32,
     vignette_scale_x: f32, vignette_scale_y: f32, vignette_power: f32, vignette_midpoint: f32,
-    vignette_feather: f32, hdr_peak: f32, hdr_decode: u32, pad2: u32,
+    vignette_feather: f32, hdr_peak: f32, hdr_decode: u32,
+    // The HDR master's own adjustments (`hdr_adjust.wgsl`), applied when `hdr_adjust`
+    // is 1.
+    hdr_adjust: u32,
+    hdr_start: f32, hdr_fill: f32, hdr_intensity: f32, hdr_contrast: f32,
+    hdr_saturation: f32, hdr_temperature: f32, hdr_tint: f32, pad2: u32,
 };
 
 @group(0) @binding(0) var<storage, read_write> pixels: array<f32>;
@@ -465,29 +470,40 @@ fn hdr_resize_horizontal(@builtin(global_invocation_id) id: vec3<u32>) {
     output[i + 2u] = result.b;
 }
 
-// Decodes sRGB-curve values back to linear ProPhoto (when `hdr_decode != 0`) and applies
-// `roll_off(v, hdr_peak)` in place on the band's output buffer (`output` when resized,
+// A pixel of the HDR master, its sRGB-curve values decoded back to linear ProPhoto
+// (when `hdr_decode != 0`), adjusted (`hdr_adjust.wgsl`, when set) and rolled off to
+// `hdr_peak`: `quality::hdr::master`'s last step.
+fn finish_hdr_pixel(v: vec3<f32>) -> vec3<f32> {
+    var c = v;
+    if p.hdr_decode != 0u {
+        c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
+    }
+    if p.hdr_adjust != 0u {
+        let a = HdrAdjustment(
+            p.hdr_start, p.hdr_fill, p.hdr_intensity, p.hdr_contrast,
+            p.hdr_saturation, p.hdr_temperature, p.hdr_tint, p.hdr_peak,
+        );
+        c = adjust_hdr(c, a);
+    }
+    return vec3(roll_off(c.r, p.hdr_peak), roll_off(c.g, p.hdr_peak), roll_off(c.b, p.hdr_peak));
+}
+
+// `finish_hdr_pixel` in place on the band's output buffer (`output` when resized,
 // `pixels` at `crop_y` otherwise).
 @compute @workgroup_size(16, 16)
 fn hdr_finish_master(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= p.out_width || id.y >= p.out_height { return; }
     if p.resize != 0u {
         let i = 3u * (id.y * p.out_width + id.x);
-        var c = vec3(output[i], output[i + 1u], output[i + 2u]);
-        if p.hdr_decode != 0u {
-            c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
-        }
-        output[i] = roll_off(c.r, p.hdr_peak);
-        output[i + 1u] = roll_off(c.g, p.hdr_peak);
-        output[i + 2u] = roll_off(c.b, p.hdr_peak);
+        let c = finish_hdr_pixel(vec3(output[i], output[i + 1u], output[i + 2u]));
+        output[i] = c.r;
+        output[i + 1u] = c.g;
+        output[i + 2u] = c.b;
     } else {
         let i = 3u * ((p.crop_y + id.y) * p.width + id.x);
-        var c = vec3(pixels[i], pixels[i + 1u], pixels[i + 2u]);
-        if p.hdr_decode != 0u {
-            c = vec3(srgb_decode(max(c.r, 0.0)), srgb_decode(max(c.g, 0.0)), srgb_decode(max(c.b, 0.0)));
-        }
-        pixels[i] = roll_off(c.r, p.hdr_peak);
-        pixels[i + 1u] = roll_off(c.g, p.hdr_peak);
-        pixels[i + 2u] = roll_off(c.b, p.hdr_peak);
+        let c = finish_hdr_pixel(vec3(pixels[i], pixels[i + 1u], pixels[i + 2u]));
+        pixels[i] = c.r;
+        pixels[i + 1u] = c.g;
+        pixels[i + 2u] = c.b;
     }
 }

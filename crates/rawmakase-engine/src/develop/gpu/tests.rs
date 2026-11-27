@@ -1650,7 +1650,7 @@ fn shaders_are_valid_wgsl() {
         hdr: false,
         output_space: crate::color::OutputSpace::Srgb,
     };
-    let modules: [(&str, String, &[&str]); 7] = [
+    let modules: [(&str, String, &[&str]); 8] = [
         (
             "develop.wgsl",
             prelude.clone()
@@ -1692,6 +1692,11 @@ fn shaders_are_valid_wgsl() {
             "reduce.wgsl",
             include_str!("reduce.wgsl").into(),
             &["reduce"],
+        ),
+        (
+            "present_hdr.wgsl, with hdr_adjust.wgsl",
+            super::present::PRESENT_HDR_WGSL.into(),
+            &["encode", "blur_horizontal", "sharpen", "present"],
         ),
     ];
     for (name, source, entries) in modules {

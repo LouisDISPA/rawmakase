@@ -138,7 +138,7 @@ fn wgsl_shaders_parse_and_validate_for_all_output_spaces() {
         .expect("local.wgsl validates");
 
     // Validate `export_finish.wgsl` (including HDR master entry points).
-    let finish_source = PostCropVignette::wgsl_tone() + include_str!("export_finish.wgsl");
+    let finish_source = super::export_finish_wgsl();
     let finish_module = wgsl::parse_str(&finish_source).expect("export_finish.wgsl parses");
     validator
         .validate(&finish_module)
@@ -2174,8 +2174,23 @@ fn gpu_hdr_export_matches_cpu_and_gain_map_single_pass() -> Result<()> {
     let backend = ExportBackend::auto();
 
     type RecipeEdit = fn(&mut Recipe);
-    let cases: [(&str, RecipeEdit); 3] = [
+    let cases: [(&str, RecipeEdit); 5] = [
         ("default_hdr", |_| {}),
+        // The master's own adjustments: light, sharpened, then colour, cropped.
+        ("hdr_adjust_light", |r| {
+            r.hdr.limit = 3.0;
+            r.sharpening = 0.5;
+            r.hdr.adjust.start = -1.;
+            r.hdr.adjust.fill = 0.8;
+            r.hdr.adjust.intensity = 0.4;
+            r.hdr.adjust.contrast = -0.6;
+        }),
+        ("hdr_adjust_colour", |r| {
+            r.crop = [0.05, 0.05, 0.95, 0.9];
+            r.hdr.adjust.saturation = 0.7;
+            r.hdr.adjust.temperature = -0.8;
+            r.hdr.adjust.tint = 0.5;
+        }),
         ("heavy_hdr_nr_texture_sharpen", |r| {
             r.exposure = 0.35;
             r.contrast = 0.25;
